@@ -1,4 +1,8 @@
+import click
+import pytest
+
 from homeconnect import report
+from homeconnect.present import display_width
 
 RUN = {"ts": "2026-08-26T19:00:00Z", "ha": "dishwasher",
        "key": "OperationState", "from": "Ready", "to": "Run"}
@@ -730,3 +734,100 @@ def test_the_cycle_box_and_the_alert_boxes_share_one_width():
 def test_a_log_with_no_cycles_says_so_inside_the_box():
     text = plain(report.render([SALT_LOW], expanded=True, now=NOW))
     assert "no cycles recorded" in text
+
+
+# --- washes ----------------------------------------------------------------
+
+
+def _run(ha, start, end, programme):
+    return [
+        {"ts": start, "ha": ha, "key": "Programme", "from": None, "to": programme},
+        {"ts": start, "ha": ha, "key": "OperationState", "from": "Ready", "to": "Run"},
+        {"ts": end, "ha": ha, "key": "OperationState", "from": "Run", "to": "Finished"},
+    ]
+
+
+@pytest.mark.parametrize("text, amount, unit", [
+    ("60d", 60, "d"), ("8w", 8, "w"), ("3m", 3, "m"), ("1y", 1, "y"),
+    ("2 years", 2, "y"), ("6 Months", 6, "m"), ("1 week", 1, "w"),
+])
+def test_periods_parse_in_days_weeks_months_and_years(text, amount, unit):
+    assert report.parse_period(text) == report.Period(amount, unit)
+
+
+@pytest.mark.parametrize("text", ["", "60", "d", "0d", "3x", "-1w", "1.5m"])
+def test_nonsense_periods_are_refused(text):
+    with pytest.raises(ValueError):
+        report.parse_period(text)
+
+
+def test_months_and_years_go_by_the_calendar():
+    now = "2026-05-31T12:00:00Z"
+    assert report.parse_period("3m").start(now) == "2026-02-28T12:00:00Z"
+    assert report.parse_period("1y").start(now) == "2025-05-31T12:00:00Z"
+    assert report.parse_period("2w").start(now) == "2026-05-17T12:00:00Z"
+    assert report.parse_period("60d").start(now) == "2026-04-01T12:00:00Z"
+
+
+def test_washes_are_counted_by_programme_for_each_appliance():
+    records = (
+        _run("hektor", "2026-11-01T19:00:00Z", "2026-11-01T21:00:00Z", "Eco50")
+        + _run("hektor", "2026-11-05T19:00:00Z", "2026-11-05T20:00:00Z", "QuickD")
+        + _run("hektor", "2026-11-09T19:00:00Z", "2026-11-09T21:00:00Z", "Eco50")
+        + _run("otto", "2026-11-02T09:00:00Z", "2026-11-02T11:00:00Z", "Mix")
+        + _run("otto", "2026-11-03T09:00:00Z", "2026-11-03T11:00:00Z", None)
+    )
+    summaries = {s.label: s for s in report.wash_summaries(
+        records, "2026-10-01T00:00:00Z")}
+
+    assert summaries["hektor"].total == 3
+    assert summaries["hektor"].programmes == (("Eco50", 2), ("QuickD", 1))
+    assert summaries["otto"].programmes == (("Mix", 1),)
+    assert summaries["otto"].unnamed == 1
+
+
+def test_runs_before_the_period_are_left_out_but_the_appliance_is_not():
+    records = _run("otto", "2026-06-01T09:00:00Z", "2026-06-01T11:00:00Z", "Mix")
+    [summary] = report.wash_summaries(records, "2026-10-01T00:00:00Z")
+    assert (summary.label, summary.total) == ("otto", 0)
+
+
+def test_the_washes_report_names_the_period_and_counts():
+    records = (
+        _run("hektor", "2026-11-01T19:00:00Z", "2026-11-01T21:00:00Z", "Eco50")
+        + _run("otto", "2026-11-02T09:00:00Z", "2026-11-02T11:00:00Z", "Mix")
+    )
+    text = click.unstyle(report.render_washes(
+        records, report.parse_period("8w"), now="2026-12-01T00:00:00Z"))
+    assert "Washes in the last 8 weeks" in text
+    assert "Hektor washes" in text and "Otto washes" in text
+    assert "Eco50" in text and "Mix" in text
+    assert "no gaps in this period" in text
+
+
+def test_a_gap_in_the_period_makes_every_count_a_floor():
+    records = (_run("hektor", "2026-11-01T19:00:00Z", "2026-11-01T21:00:00Z", "Eco50")
+               + [dict(GAP, ts="2026-11-10T07:00:00Z")])
+    text = click.unstyle(report.render_washes(
+        records, report.parse_period("60d"), now="2026-12-01T00:00:00Z"))
+    assert "at least 1 run" in text
+    assert "Counts are at least this many" in text
+
+
+def test_a_record_younger_than_the_period_says_so():
+    records = _run("hektor", "2026-11-20T19:00:00Z", "2026-11-20T21:00:00Z", "Eco50")
+    text = click.unstyle(report.render_washes(
+        records, report.parse_period("1y"), now="2026-12-01T00:00:00Z"))
+    assert "The record begins 2026-11-20" in text
+
+
+def test_washes_boxes_line_up():
+    records = (
+        _run("hektor", "2026-11-01T19:00:00Z", "2026-11-01T21:00:00Z", "IntensivPower")
+        + _run("otto", "2026-11-02T09:00:00Z", "2026-11-02T11:00:00Z", None)
+    )
+    text = click.unstyle(report.render_washes(
+        records, report.parse_period("60d"), now="2026-12-01T00:00:00Z"))
+    widths = {display_width(line) for line in text.splitlines()
+              if line and line[0] in "┌│├└"}
+    assert len(widths) == 1

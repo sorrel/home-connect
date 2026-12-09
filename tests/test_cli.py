@@ -561,3 +561,21 @@ def test_unknown_command_errors_are_framed():
 
     assert result.exit_code == 2
     assert _framed(result.output)
+
+
+def test_washes_json_is_parseable(monkeypatch, tmp_path):
+    events = tmp_path / "events.jsonl"
+    events.write_text(
+        '{"ts":"2099-01-01T09:00:00Z","ha":"otto","key":"OperationState","from":"Ready","to":"Run"}\n')
+    monkeypatch.setattr("homeconnect.store.EVENTS_PATH", events)
+    result = CliRunner().invoke(cli_module.cli, ["washes", "8w", "--json"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.output)
+    assert data["period"] == "8w"
+    assert [a["label"] for a in data["appliances"]] == ["otto"]
+
+
+def test_washes_refuses_a_nonsense_period():
+    result = CliRunner().invoke(cli_module.cli, ["washes", "soon"])
+    assert result.exit_code != 0
+    assert "not a period" in result.output
