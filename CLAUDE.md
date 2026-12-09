@@ -90,8 +90,11 @@ full design record, including the live-probe findings that shaped it.
 - **No credentials, and no personal identifiers, in anything committed.**
   This repository is intended to become public. That means no client IDs or
   secrets, no real email addresses, no hostnames, no developer-portal user
-  IDs, no appliance names or serial numbers, and no absolute
-  `/Users/<name>/...` paths in any tracked file.
+  IDs, no appliance identifiers (serial, FD, Z or E-numbers, `haId`s), and
+  no absolute `/Users/<name>/...` paths in any tracked file. Identifiers
+  live only in the untracked `data/appliances.json`. The household's
+  appliance labels (the `ha` values in the log, such as those in
+  `tests/test_report.py`) are not identifying and may be committed.
 
 ## Module map
 
