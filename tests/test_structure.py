@@ -5,7 +5,7 @@ import homeconnect
 
 
 def test_package_imports():
-    assert homeconnect.__version__ == "0.1.0"
+    assert homeconnect.__version__ == "0.2.0"
 
 
 def test_src_layout():
