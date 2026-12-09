@@ -218,4 +218,43 @@ def history_command(as_json: bool, expanded: bool) -> None:
     click.echo(help_module.framed(report.render(records, skipped, expanded=expanded)))
 
 
+def _period(ctx, param, value):
+    from . import report
+    try:
+        return report.parse_period(value)
+    except ValueError as error:
+        raise click.BadParameter(str(error)) from None
+
+
+@cli.command(name="washes")
+@click.option("--last", "-l", "period", default="60d", show_default=True,
+              metavar="PERIOD", callback=_period,
+              help="How far back to count: days, weeks, months or years, "
+                   "such as 60d, 8w, 3m or 1y.")
+@click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
+def washes_command(period, as_json: bool) -> None:
+    """How many of which programme each appliance has run."""
+    from . import report, store
+
+    records, _ = store.read_records(store.EVENTS_PATH)
+
+    if as_json:
+        now = store.utc_now()
+        since = period.start(now)
+        click.echo(json.dumps({
+            "period": str(period),
+            "since": since,
+            "until": now,
+            "appliances": [
+                {"label": s.label, "total": s.total,
+                 "programmes": dict(s.programmes), "unnamed": s.unnamed}
+                for s in report.wash_summaries(records, since)
+            ],
+            "gaps": report.gaps_since(records, since),
+        }, indent=2))
+        return
+
+    click.echo(help_module.framed(report.render_washes(records, period)))
+
+
 cli.add_command(help_module.help_command, name="help")

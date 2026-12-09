@@ -14,8 +14,10 @@ floor and says so.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 import click
 
@@ -733,6 +735,209 @@ def _with_care_box(panels: list[tuple[str, str, list[str], list[str]]],
     if any(panel[0] == MACHINE_CARE_REMINDER for panel in panels):
         return panels
     return panels + [_machine_care_panel(found, now, expanded)]
+
+
+# --- washes: how many of which, over a chosen period -------------------------
+
+#: The period `homeconnect washes` covers when none is given.
+DEFAULT_PERIOD = "60d"
+
+_PERIOD = re.compile(
+    r"^\s*(\d+)\s*(d|days?|w|weeks?|m|months?|y|years?)\s*$", re.IGNORECASE)
+_UNIT_NAMES = {"d": "day", "w": "week", "m": "month", "y": "year"}
+
+
+@dataclass(frozen=True)
+class Period:
+    """A look-back such as 60 days, 8 weeks, 3 months or 1 year."""
+
+    amount: int
+    unit: str  # one of "d", "w", "m", "y"
+
+    def __str__(self) -> str:
+        return f"{self.amount}{self.unit}"
+
+    @property
+    def phrase(self) -> str:
+        """`60 days`, `3 months`, or plain `year` for a single one."""
+        noun = _UNIT_NAMES[self.unit]
+        return noun if self.amount == 1 else f"{self.amount} {noun}s"
+
+    def start(self, now: str) -> str:
+        """The instant `now` minus this period, in the log's stamp format.
+
+        Months and years go by the calendar, not a fixed length: three months
+        back from 31 May is 28 (or 29) February, not some day in early March.
+        """
+        end = store.parse_stamp(now)
+        if end is None:
+            raise ValueError(f"unreadable time: {now!r}")
+        if self.unit in ("d", "w"):
+            days = self.amount * (7 if self.unit == "w" else 1)
+            begun = end - timedelta(days=days)
+        else:
+            months = self.amount * (12 if self.unit == "y" else 1)
+            begun = _months_back(end, months)
+        return begun.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_period(text: str) -> Period:
+    """`60d`, `8w`, `3m`, `1y` (or `8 weeks`, `2 years`) as a `Period`."""
+    match = _PERIOD.match(text or "")
+    if not match or int(match.group(1)) < 1:
+        raise ValueError(
+            f"{text!r} is not a period: give a number and a unit, "
+            "such as 60d, 8w, 3m or 1y")
+    return Period(int(match.group(1)), match.group(2)[0].lower())
+
+
+def _months_back(moment: datetime, months: int) -> datetime:
+    index = moment.year * 12 + moment.month - 1 - months
+    year, month = divmod(index, 12)
+    month += 1
+    following = datetime(year + month // 12, month % 12 + 1, 1,
+                         tzinfo=moment.tzinfo)
+    last_day = (following - timedelta(days=1)).day
+    return moment.replace(year=year, month=month, day=min(moment.day, last_day))
+
+
+@dataclass(frozen=True)
+class WashSummary:
+    """One appliance's runs inside a period, counted by programme.
+
+    `unnamed` is kept apart from the named counts rather than filed under a
+    made-up programme: a run whose name was never seen is missing
+    information, not a programme of its own.
+    """
+
+    label: str
+    total: int
+    programmes: tuple[tuple[str, int], ...]
+    unnamed: int
+
+
+def wash_summaries(records: list[dict], since: str) -> list[WashSummary]:
+    """Every appliance the log knows, with its runs started at or after `since`.
+
+    An appliance with no runs in the period still gets a summary — a zero is
+    an answer, and leaving the machine out would hide that it was asked about.
+    """
+    start = store.parse_stamp(since)
+    summaries = []
+    for label, found in _group_by_label(records, cycles(records)).items():
+        inside = [c for c in found
+                  if (when := store.parse_stamp(c.started)) is not None
+                  and start is not None and when >= start]
+        named = Counter(c.programme for c in inside if c.programme)
+        ranked = sorted(named.items(), key=lambda pair: (-pair[1], pair[0]))
+        summaries.append(WashSummary(
+            label, len(inside), tuple(ranked),
+            sum(1 for c in inside if not c.programme)))
+    return summaries
+
+
+def gaps_since(records: list[dict], since: str) -> int:
+    """Coverage gaps recorded at or after `since`.
+
+    A gap is stamped when coverage returns, so one that began just before
+    the period and ended inside it is counted — erring towards the caveat.
+    """
+    start = store.parse_stamp(since)
+    return sum(1 for r in records if r.get("event") == "coverage_gap"
+               and (when := store.parse_stamp(r.get("ts"))) is not None
+               and start is not None and when >= start)
+
+
+def first_stamp(records: list[dict]) -> str | None:
+    stamps = [r["ts"] for r in records if store.parse_stamp(r.get("ts"))]
+    return min(stamps) if stamps else None
+
+
+_BAR_WIDTH = 20
+
+
+def _washes_panel(summary: WashSummary, days: float, floor: bool
+                  ) -> tuple[str, str, list[str], list[str]]:
+    title = f"{_display_label(summary.label)} washes"
+    if not summary.total:
+        return (title, _NEVER_RUN,
+                [click.style("no runs recorded in this period", **_QUIET)], [])
+
+    entries = [(name, count, False) for name, count in summary.programmes]
+    if summary.unnamed:
+        entries.append(("unnamed", summary.unnamed, True))
+    name_width = max(_measure(name) for name, _, _ in entries)
+    count_width = max(len(str(count)) for _, count, _ in entries)
+    most = max(count for _, count, _ in entries)
+
+    rows = []
+    for name, count, quiet in entries:
+        share = f"{100 * count / summary.total:.0f}%"
+        bar = "█" * max(1, round(_BAR_WIDTH * count / most))
+        rows.append(
+            click.style(name, **(_QUIET if quiet else dict(fg="bright_yellow")))
+            + " " * (name_width - _measure(name)) + "  "
+            + click.style(str(count).rjust(count_width), bold=True) + "  "
+            + click.style(share.rjust(4), **_QUIET) + "  "
+            + click.style(bar, **(_QUIET if quiet else _SPAN)))
+
+    footer = []
+    if days >= 7:
+        per_week = summary.total / days * 7
+        footer.append(f"about {click.style(f'{per_week:.1f}', **_SPAN)} a week"
+                      + click.style("  ·  ", **_QUIET)
+                      + f"{_plural(len(summary.programmes), 'programme')} used")
+    if summary.unnamed:
+        footer.append(click.style(
+            "unnamed: the programme was not seen before the run began",
+            **_QUIET))
+
+    badge = _plural(summary.total, "run")
+    return (title, f"at least {badge}" if floor else badge, rows, footer)
+
+
+def render_washes(records: list[dict], period: Period, *,
+                  now: str | None = None) -> str:
+    """How many of which programme each appliance ran over `period`."""
+    if not records:
+        return "No events recorded yet. Is the recorder running?"
+
+    now = now or store.utc_now()
+    since = period.start(now)
+    gaps = gaps_since(records, since)
+    began = first_stamp(records)
+    # The record may start partway through the period; the rate is over the
+    # part that was actually recorded, not days nobody was listening to.
+    covered_from = max(since, began) if began else since
+    days = (store.elapsed_seconds(covered_from, now) or 0) / _DAY
+
+    lines = [_heading(f"Washes in the last {period.phrase}")
+             + click.style(f"   since {since[:10]}", **_QUIET)]
+    panels = [_washes_panel(s, days, floor=gaps > 0)
+              for s in wash_summaries(records, since)]
+    if not panels:
+        lines += ["", click.style("No appliance has been heard from yet.",
+                                  **_QUIET)]
+    width = _box_width(panels) if panels else _MIN_BOX
+    for panel in panels:
+        lines.append("")
+        lines.extend(_box(*panel, width=width,
+                          quiet_badge=panel[1] == _NEVER_RUN))
+
+    lines.append("")
+    if began and began > since:
+        lines.append(click.style(
+            f"The record begins {began[:10]}, so only the last "
+            f"{_number(days)} days of this period were watched.", **_CAVEAT))
+    if gaps:
+        lines.append(click.style(
+            f"Counts are at least this many: "
+            f"{_plural(gaps, 'coverage gap', ('falls', 'fall'))} in this "
+            "period,", **_CAVEAT))
+        lines.append(click.style("when a run may have gone unseen.", **_CAVEAT))
+    else:
+        lines.append(click.style("Coverage: no gaps in this period.", **_QUIET))
+    return "\n".join(lines)
 
 
 def _recent(stamps: list[str], now: str) -> list[str]:
