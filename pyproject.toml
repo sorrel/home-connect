@@ -1,6 +1,6 @@
 [project]
 name = "home-connect"
-version = "0.1.0"
+version = "0.2.0"
 description = "Read-only status CLI for Home Connect appliances"
 requires-python = ">=3.12"
 license = "MIT"
