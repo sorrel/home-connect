@@ -226,6 +226,38 @@ def test_a_programme_named_at_an_earlier_instant_is_not_attributed():
     assert found[0].programme is None
 
 
+def test_a_programme_named_a_second_before_the_start_is_attached():
+    """The stream usually sends the name a second ahead of `Run`: a
+    dishwasher's Machine Care in December 2026 went `Programme` at 19:17:20 and `Run` at
+    19:17:21, and was listed unnamed, so it never counted as Machine Care."""
+    named = dict(PROG, ts="2026-08-26T18:59:59Z", to="MachineCare")
+
+    found = report.cycles([named, RUN, FINISHED])
+
+    assert found[0].programme == "MachineCare"
+    assert report.last_machine_care(found) is not None
+
+
+def test_a_programme_named_just_outside_the_window_is_not_attributed():
+    named = dict(PROG, ts="2026-08-26T18:59:54Z")
+
+    found = report.cycles([named, RUN, FINISHED])
+
+    assert found[0].programme is None
+
+
+def test_a_programme_named_between_runs_belongs_to_the_next_one_only():
+    """A name sent whilst no run is open is held for the run it precedes; it
+    must never be pinned on the run that has just ended."""
+    after = dict(PROG, ts="2026-08-26T21:00:01Z")
+    run_2 = dict(RUN, ts="2026-08-26T21:00:03Z")
+
+    found = report.cycles([RUN, FINISHED, after, run_2])
+
+    assert found[0].programme is None
+    assert found[1].programme == "Eco50"
+
+
 def test_every_consumable_key_is_one_the_recorder_carries_across_a_poll():
     from homeconnect import store
 
@@ -328,6 +360,46 @@ def test_the_reminder_box_still_says_never_fired_beside_a_recorded_run():
     records = _care_run("2026-08-20T00:00:00Z", "2026-08-20T02:00:00Z")
     box = _panel(plain(report.render(records, now=NOW)), "MachineCareReminder")
     assert "never fired" in box.splitlines()[0]
+
+
+def _care_reminder(key: str, stamp: str) -> dict:
+    return {"ts": stamp, "ha": "dishwasher", "key": key,
+            "from": None, "to": "Present"}
+
+
+def test_the_filter_cleaning_variants_arrive_as_the_machine_care_reminder():
+    """A dishwasher may send `MachineCareAndFilterCleaningReminder`, never the plain
+    `MachineCareReminder`, so its box said "never fired" after one fired. Every variant answers the same Machine Care run."""
+    records = [
+        _care_reminder("MachineCareAndFilterCleaningReminder",
+                       "2026-08-10T00:00:00Z"),
+        _care_reminder("MachineCareAndLowMaintenanceFilterCleaningReminder",
+                       "2026-08-20T00:00:00Z"),
+    ]
+
+    by_name = {a.name: a for a in report.alerts(records)}
+
+    assert by_name["MachineCareReminder"].occurrences == (
+        "2026-08-10T00:00:00Z", "2026-08-20T00:00:00Z")
+    assert "MachineCareAndFilterCleaningReminder" not in by_name
+
+
+def test_a_filter_cleaning_reminder_fills_the_machine_care_box():
+    records = ([_care_reminder("MachineCareAndFilterCleaningReminder",
+                               "2026-08-20T00:00:00Z")]
+               + _care_run("2026-08-20T00:05:00Z", "2026-08-20T02:20:00Z"))
+
+    box = _panel(plain(report.render(records, now=NOW)), "MachineCareReminder")
+
+    assert "never fired" not in box
+    assert "1 arrival" in box.splitlines()[0]
+    assert "2h 15m" in box
+
+
+def test_every_reminder_variant_is_one_the_recorder_carries_across_a_poll():
+    from homeconnect import store
+
+    assert set(report.ALERT_ALIASES) <= set(store.EVENT_ONLY_KEYS)
 
 
 def _drum_clean(start: str, end: str) -> list[dict]:

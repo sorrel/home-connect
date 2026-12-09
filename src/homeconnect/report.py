@@ -47,6 +47,23 @@ _CONSUMABLE_KINDS = (
      ("IDos1Active", "IDos2Active")),
 )
 
+#: Alerts a machine sends under a longer name for the same thing, folded onto
+#: the name its box goes by. A dishwasher with a filter to clean sends
+#: `MachineCareAndFilterCleaningReminder` (or the low-maintenance variant) in
+#: place of the plain `MachineCareReminder`, and a Machine Care run answers
+#: every one of them. Left unfolded, the box said "never fired" beside a
+#: reminder that had arrived. Each must also be in `store.EVENT_ONLY_KEYS`.
+ALERT_ALIASES = {
+    "MachineCareAndFilterCleaningReminder": "MachineCareReminder",
+    "MachineCareAndLowMaintenanceFilterCleaningReminder": "MachineCareReminder",
+}
+
+#: How long before a run is seen to start its programme may be named and
+#: still be taken as that run's. The stream usually names it a second ahead
+#: of `Run` (most of one dishwasher's runs in late 2026, one at three seconds), and
+#: a person cannot select one programme and start another inside this.
+NAMED_AHEAD_SECONDS = 5.0
+
 #: The only transition that counts as an alert arriving.
 ARRIVED = "Present"
 
@@ -105,12 +122,12 @@ def cycles(records: list[dict]) -> list[Cycle]:
     """Pair each transition into `Run` with the next one out of it."""
     found: list[Cycle] = []
     open_cycles: dict[str, dict] = {}
-    # A programme named before its run was seen to start, held only for the
-    # instant it was named. A poll always writes OperationState before
-    # Programme, but the stream sends whatever order the vendor chose, and the
-    # pair then share a timestamp. Held no longer than that: attributing an
-    # older programme to a later run would be a guess dressed as an
-    # observation, and this report does not guess.
+    # A programme named before its run was seen to start, held for at most
+    # `NAMED_AHEAD_SECONDS`. A poll always writes OperationState before
+    # Programme, but the stream sends whatever order the vendor chose: the
+    # pair share a timestamp, or the name leads by a second. Held no longer
+    # than that: attributing an older programme to a later run would be a
+    # guess dressed as an observation, and this report does not guess.
     pending: dict[str, tuple[str, str | None]] = {}
 
     for record in sorted(_transitions(records), key=lambda r: r["ts"]):
@@ -140,7 +157,8 @@ def cycles(records: list[dict]) -> list[Cycle]:
             named_at, named = pending.pop(label, (None, None))
             open_cycles[label] = {
                 "started": record["ts"],
-                "programme": named if named_at == record["ts"] else None,
+                "programme": named if _named_ahead(named_at, record["ts"])
+                else None,
             }
         elif label in open_cycles and record.get("to") in FINISHED_STATES:
             started = open_cycles.pop(label)
@@ -151,6 +169,14 @@ def cycles(records: list[dict]) -> list[Cycle]:
         found.append(Cycle(label, started["started"], None, started["programme"]))
 
     return sorted(found, key=lambda c: c.started)
+
+
+def _named_ahead(named_at: str | None, started: str) -> bool:
+    """Whether a name sent at `named_at` was close enough before `started`."""
+    if named_at is None:
+        return False
+    seconds = store.elapsed_seconds(named_at, started)
+    return seconds is not None and 0 <= seconds <= NAMED_AHEAD_SECONDS
 
 
 def alerts(records: list[dict], label: str | None = None) -> list[Alert]:
@@ -165,8 +191,9 @@ def alerts(records: list[dict], label: str | None = None) -> list[Alert]:
     for record in sorted(_transitions(records), key=lambda r: r["ts"]):
         if label is not None and record.get("ha") != label:
             continue
-        if record["key"] in seen and record.get("to") == ARRIVED:
-            seen[record["key"]].append(record["ts"])
+        name = ALERT_ALIASES.get(record["key"], record["key"])
+        if name in seen and record.get("to") == ARRIVED:
+            seen[name].append(record["ts"])
 
     return [Alert(name, tuple(stamps)) for name, stamps in seen.items()]
 
