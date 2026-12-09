@@ -61,7 +61,7 @@ uv run homeconnect --json          # machine-readable
 uv run homeconnect -a dishwasher   # filter by name or type
 uv run homeconnect history         # what the recorder has observed
 uv run homeconnect washes          # how many of which programme, last 60 days
-uv run homeconnect washes -l 3m    # the same over 3 months (or 8w, 1y, 90d)
+uv run homeconnect washes 3m       # the same over 3 months (or 8w, 1y, 90d)
 ```
 
 ## The recorder
@@ -126,7 +126,7 @@ says so when there are more), the believed state of salt, rinse aid and machine
 care, and the coverage gaps that qualify both.
 
 `homeconnect washes` counts each appliance's runs by programme over a period
-(`-l/--last`, default `60d`; days, weeks, months or years, such as `8w`, `3m`
+(an optional argument, default `60d`: days, weeks, months or years, such as `8w`, `3m`
 or `1y`), with each programme's share and the rate per week. Months and years
 go by the calendar. Any coverage gap inside the period makes every count a
 floor, and it says so; a record younger than the period is flagged too.

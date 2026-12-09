@@ -568,7 +568,7 @@ def test_washes_json_is_parseable(monkeypatch, tmp_path):
     events.write_text(
         '{"ts":"2099-01-01T09:00:00Z","ha":"otto","key":"OperationState","from":"Ready","to":"Run"}\n')
     monkeypatch.setattr("homeconnect.store.EVENTS_PATH", events)
-    result = CliRunner().invoke(cli_module.cli, ["washes", "--json", "-l", "8w"])
+    result = CliRunner().invoke(cli_module.cli, ["washes", "8w", "--json"])
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)
     assert data["period"] == "8w"
@@ -576,6 +576,6 @@ def test_washes_json_is_parseable(monkeypatch, tmp_path):
 
 
 def test_washes_refuses_a_nonsense_period():
-    result = CliRunner().invoke(cli_module.cli, ["washes", "-l", "soon"])
+    result = CliRunner().invoke(cli_module.cli, ["washes", "soon"])
     assert result.exit_code != 0
     assert "not a period" in result.output

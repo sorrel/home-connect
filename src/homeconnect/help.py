@@ -47,7 +47,7 @@ SECTIONS: list[Section] = [
             ("homeconnect history -x", "The complete alert record, with intervals."),
             ("homeconnect history --json", "Machine-readable history."),
             ("homeconnect washes", "How many of which programme, last 60 days."),
-            ("homeconnect washes -l 3m", "The same over 3 months (or 8w, 1y, 90d)."),
+            ("homeconnect washes 3m", "The same over 3 months (or 8w, 1y, 90d)."),
         ],
     ),
     Section(

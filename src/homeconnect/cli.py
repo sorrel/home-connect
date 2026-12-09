@@ -227,13 +227,14 @@ def _period(ctx, param, value):
 
 
 @cli.command(name="washes")
-@click.option("--last", "-l", "period", default="60d", show_default=True,
-              metavar="PERIOD", callback=_period,
-              help="How far back to count: days, weeks, months or years, "
-                   "such as 60d, 8w, 3m or 1y.")
+@click.argument("period", required=False, default="60d", callback=_period)
 @click.option("--json", "as_json", is_flag=True, help="Emit machine-readable JSON.")
 def washes_command(period, as_json: bool) -> None:
-    """How many of which programme each appliance has run."""
+    """How many of which programme each appliance has run.
+
+    PERIOD is how far back to count, in days, weeks, months or years, such
+    as 60d, 8w, 3m or 1y. It defaults to 60d.
+    """
     from . import report, store
 
     records, _ = store.read_records(store.EVENTS_PATH)
