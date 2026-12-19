@@ -19,6 +19,7 @@ homeconnect-recorder = "homeconnect.daemon:main"
 dev = ["pytest>=8.0"]
 
 [tool.pytest.ini_options]
+markers = ['slow: takes a second or more; the quick core run (pytest -m "not slow") leaves it out']
 pythonpath = ["src"]
 testpaths = ["tests"]
 

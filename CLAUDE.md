@@ -202,7 +202,8 @@ being small enough to trust.
 Run with:
 
 ```bash
-uv run pytest
+uv run pytest                  # the full suite, before a PR
+uv run pytest -m "not slow"    # quick core while developing (slow tests are @pytest.mark.slow)
 ```
 
 Fixtures live under `tests/fixtures/` (recorded appliance list, idle status,
