@@ -1,6 +1,7 @@
 #!/bin/sh
 # Remove the recorder LaunchAgent. Leaves data/ alone.
 set -eu
+echo; trap echo EXIT  # a blank line before and after everything printed
 
 label="com.homeconnect.recorder"
 target="$HOME/Library/LaunchAgents/$label.plist"

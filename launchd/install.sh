@@ -12,6 +12,7 @@
 # "uv: command not found", and be silently relaunched every ThrottleInterval
 # seconds by KeepAlive, which looks like nothing happening at all.
 set -eu
+echo; trap echo EXIT  # a blank line before and after everything printed
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 label="com.homeconnect.recorder"
