@@ -493,8 +493,17 @@ def test_the_box_counts_the_washes_since_the_last_drum_clean():
                + _drum_clean("2026-08-02T06:00:00Z", "2026-08-02T07:08:00Z")
                + _washes(5)[9:])   # the two washes after it
     for expanded in (False, True):
-        assert "2 washes recorded since" in _care_box(records, expanded)
+        assert "2 washes recorded since that run" in _care_box(records, expanded)
         assert "due:" not in _care_box(records, expanded)
+
+
+def test_the_wash_count_sits_directly_under_the_run_it_counts_from():
+    """"That run" is the line above, so no divider may come between them."""
+    records = _drum_clean("2026-07-01T00:00:00Z", "2026-07-01T01:08:00Z")
+    lines = _care_box(records, False).splitlines()
+    run = next(i for i, line in enumerate(lines)
+               if "last machine care run" in line)
+    assert "0 washes recorded since that run" in lines[run + 1]
 
 
 def test_a_drum_clean_is_due_once_enough_washes_follow_it():
@@ -503,7 +512,7 @@ def test_a_drum_clean_is_due_once_enough_washes_follow_it():
                + _washes(due))
     for expanded in (False, True):
         box = _care_box(records, expanded)
-        assert f"{due} washes recorded since" in box
+        assert f"{due} washes recorded since that run" in box
         assert "due: run Drum Clean" in box
         # The figure is not Bosch's, and the box must not pass it off as such.
         assert "unofficial" in box

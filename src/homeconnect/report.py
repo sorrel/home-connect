@@ -711,7 +711,8 @@ def _machine_care_panel(found: list[Cycle], now: str, expanded: bool
     washes = sum(1 for c in found if c.started > runs[-1].started
                  and c.programme not in MACHINE_CARE_PROGRAMMES)
     footer = footer + [click.style(
-        f"{washes} wash{'' if washes == 1 else 'es'} recorded since", **_QUIET)]
+        f"{washes} wash{'' if washes == 1 else 'es'} recorded since that run",
+        **_QUIET)]
     if washes >= MACHINE_CARE_DUE_WASHES:
         name = _MACHINE_CARE_NAMES.get(runs[-1].programme, "Machine Care")
         footer = footer + [click.style(
@@ -723,8 +724,9 @@ def _machine_care_panel(found: list[Cycle], now: str, expanded: bool
         badge = f"{_plural(len(shown), 'run')} in {RECENT_DAYS}d"
     else:
         # The message goes in the body: a separator under the header with
-        # nothing above it reads as a fault.
-        return (MACHINE_CARE_TITLE, _NONE_RECENT_RUN, footer[:1], footer[1:])
+        # nothing above it reads as a fault. All of it, because "that run" is
+        # the line above and a separator would cut the two apart.
+        return (MACHINE_CARE_TITLE, _NONE_RECENT_RUN, footer, [])
     return (MACHINE_CARE_TITLE, badge, shown, footer)
 
 
