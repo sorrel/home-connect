@@ -522,6 +522,67 @@ def test_a_drum_clean_is_due_once_enough_washes_follow_it():
     assert "due:" not in _care_box(one_short, True)
 
 
+def _gap(lost: str | None, returned: str) -> dict:
+    return {"ts": returned, "event": "coverage_gap", "from": lost,
+            "reason": "restart"}
+
+
+#: Two drum cleans ten days apart, with two washes before the first, four
+#: between them and none after.
+TWO_CLEANS = (_washes(6)
+              + _drum_clean("2026-08-01T18:00:00Z", "2026-08-01T19:08:00Z")
+              + _drum_clean("2026-08-11T18:00:00Z", "2026-08-11T19:08:00Z"))
+
+
+def test_one_interval_between_care_runs_is_not_called_an_average():
+    """Only washes between the two runs count, and not the runs themselves."""
+    for expanded in (False, True):
+        box = _care_box(TWO_CLEANS, expanded)
+        assert "10 days and 4 recorded washes between the last two runs" in box
+        assert "on average" not in box
+
+
+def test_two_intervals_between_care_runs_are_averaged():
+    records = TWO_CLEANS + _drum_clean("2026-08-25T18:00:00Z",
+                                       "2026-08-25T19:08:00Z")
+    line = "every 12 days and 2 recorded washes on average"
+    spread = "shortest 10 days, longest 14  ·  fewest washes 0, most 4"
+    assert line in _care_box(records)
+    assert spread not in _care_box(records)
+    assert line in _care_box(records, True)
+    assert spread in _care_box(records, True)
+
+
+def test_a_single_care_run_has_no_interval_to_show():
+    box = _care_box(_drum_clean("2026-08-20T00:00:00Z",
+                                "2026-08-20T01:08:00Z"), True)
+    assert "between the last two runs" not in box
+    assert "on average" not in box
+
+
+@pytest.mark.parametrize("lost, returned, floor", [
+    ("2026-08-05T00:00:00Z", "2026-08-05T09:00:00Z", True),    # inside
+    ("2026-08-01T12:30:00Z", "2026-08-01T20:00:00Z", True),    # over the start
+    ("2026-08-11T12:00:00Z", "2026-08-12T00:00:00Z", True),    # over the end
+    (None, "2026-08-05T09:00:00Z", True),                      # start unknown
+    ("2026-07-30T00:00:00Z", "2026-07-31T00:00:00Z", False),   # before
+    ("2026-08-20T00:00:00Z", "2026-08-21T00:00:00Z", False),   # after
+])
+def test_washes_between_care_runs_are_a_floor_when_a_gap_overlaps(
+        lost, returned, floor):
+    box = _care_box(TWO_CLEANS + [_gap(lost, returned)])
+    assert ("at least 4 washes" in box) is floor
+    assert ("4 recorded washes" in box) is not floor
+
+
+def test_the_dishwashers_reminder_box_shows_washes_and_interval_too():
+    records = (_care_run("2026-08-01T00:00:00Z", "2026-08-01T02:00:00Z")
+               + _care_run("2026-08-20T00:00:00Z", "2026-08-20T02:00:00Z"))
+    box = _panel(plain(report.render(records, now=NOW)), "MachineCareReminder")
+    assert "0 washes recorded since that run" in box
+    assert "19 days and 0 recorded washes between the last two runs" in box
+
+
 def test_a_dishwasher_lists_machine_care_only_in_its_reminder_box():
     records = _care_run("2026-08-20T00:00:00Z", "2026-08-20T02:00:00Z")
     assert "┌ Machine care " not in plain(report.render(records, now=NOW))
