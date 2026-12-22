@@ -125,6 +125,11 @@ seems stuck.
 says so when there are more), the believed state of salt, rinse aid and machine
 care, and the coverage gaps that qualify both.
 
+Each machine care box also gives the washes since the last run, and the days
+and washes between runs: the plain figures while only two runs are recorded, an
+average from the third. "At least" marks a wash count that a coverage gap may
+have cut short.
+
 `homeconnect washes` counts each appliance's runs by programme over a period
 (an optional argument, default `60d`: days, weeks, months or years, such as `8w`, `3m`
 or `1y`), with each programme's share and the rate per week. Months and years

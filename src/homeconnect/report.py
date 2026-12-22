@@ -272,6 +272,62 @@ def last_machine_care(found: list[Cycle]) -> Cycle | None:
     return runs[-1] if runs else None
 
 
+@dataclass(frozen=True)
+class CareInterval:
+    """The stretch from one recorded Machine Care run to the next."""
+
+    days: float
+    washes: int
+    #: A coverage gap overlaps the stretch, so `washes` is a floor.
+    floor: bool
+
+
+def _washes_after(found: list[Cycle], start: str, end: str | None = None) -> int:
+    """Recorded runs after `start` (and before `end`) that are not Machine Care."""
+    return sum(1 for c in found if c.started > start
+               and (end is None or c.started < end)
+               and c.programme not in MACHINE_CARE_PROGRAMMES)
+
+
+def _gap_overlaps(records: list[dict], start: str, end: str) -> bool:
+    """Whether coverage was lost at any point between `start` and `end`.
+
+    A gap is stamped when coverage returns; `from` is when it was lost. One
+    with no readable `from` is taken as beginning before `start`, which errs
+    towards the caveat.
+    """
+    opened, closed = store.parse_stamp(start), store.parse_stamp(end)
+    if opened is None or closed is None:
+        return True
+    for record in records:
+        if record.get("event") != "coverage_gap":
+            continue
+        returned = store.parse_stamp(record.get("ts"))
+        lost = store.parse_stamp(record.get("from"))
+        if (returned is not None and returned > opened
+                and (lost is None or lost < closed)):
+            return True
+    return False
+
+
+def care_intervals(found: list[Cycle], records: list[dict]
+                   ) -> list[CareInterval]:
+    """Days and washes between each Machine Care run and the next.
+
+    `found` is one machine's runs. The stretches before the first run and
+    since the last are left out: neither is known to be complete.
+    """
+    runs = _machine_care_runs(found)
+    intervals = []
+    for earlier, later in zip(runs, runs[1:]):
+        days = days_since(earlier.started, later.started)
+        if days is not None:
+            intervals.append(CareInterval(
+                days, _washes_after(found, earlier.started, later.started),
+                _gap_overlaps(records, earlier.started, later.started)))
+    return intervals
+
+
 def commonest_programme(found: list[Cycle]) -> tuple[str, int] | None:
     """The programme run most often, and how many times, or `None`.
 
@@ -629,8 +685,8 @@ MACHINE_CARE_REMINDER = "MachineCareReminder"
 
 
 def _with_machine_care(panel: tuple[str, str, list[str], list[str]],
-                       found: list[Cycle], now: str, expanded: bool
-                       ) -> tuple[str, str, list[str], list[str]]:
+                       found: list[Cycle], records: list[dict], now: str,
+                       expanded: bool) -> tuple[str, str, list[str], list[str]]:
     """The Machine Care reminder's box, with the runs that answer it below.
 
     The badge is left as the reminder's own: a run is not an arrival, and the
@@ -646,18 +702,49 @@ def _with_machine_care(panel: tuple[str, str, list[str], list[str]],
     if not runs:
         return (title, badge, rows,
                 footer + [click.style("no machine care run recorded", **_QUIET)])
-    shown, extra = _machine_care_rows(runs, now, expanded)
+    shown, extra = _machine_care_rows(runs, found, records, now, expanded)
     return (title, badge, list(rows)
             + ([click.style("machine care runs", **_QUIET)] if shown else [])
             + shown, footer + extra)
 
 
-def _machine_care_rows(runs: list[Cycle], now: str, expanded: bool
+def _care_interval_lines(intervals: list[CareInterval], expanded: bool
+                         ) -> list[str]:
+    """How often Machine Care runs, in days and in washes.
+
+    One interval is stated as itself: calling it an average would claim a
+    pattern that a single observation cannot show.
+    """
+    if not intervals:
+        return []
+    days = [i.days for i in intervals]
+    washes = [i.washes for i in intervals]
+    count = round(sum(washes) / len(washes))
+    floor = any(i.floor for i in intervals)
+    # Unwatched time may have hidden a wash, so the figure is then a floor.
+    figures = (click.style(_number(sum(days) / len(days)) + " days", **_SPAN)
+               + " and " + ("at least " if floor else "")
+               + click.style(str(count), **_SPAN)
+               + ("" if floor else " recorded")
+               + (" wash" if count == 1 else " washes"))
+    if len(intervals) == 1:
+        return [f"{figures} between the last two runs"]
+    lines = [f"every {figures} on average"]
+    if expanded:
+        lines.append(click.style(
+            f"shortest {_number(min(days))} days, longest {_number(max(days))}"
+            f"  ·  fewest washes {min(washes)}, most {max(washes)}", **_QUIET))
+    return lines
+
+
+def _machine_care_rows(runs: list[Cycle], found: list[Cycle],
+                       records: list[dict], now: str, expanded: bool
                        ) -> tuple[list[str], list[str]]:
-    """Rows for the Machine Care runs, and the footer naming the last one.
+    """Rows for the Machine Care runs, and the footer summing them up.
 
     The default view lists only the runs inside its window; the footer says
-    when the last one was, however long ago.
+    when the last one was, however long ago, the washes since, and how often
+    the runs come.
     """
     shown = runs if expanded else [
         c for c in runs if (days_since(c.started, now) or 0) <= RECENT_DAYS]
@@ -675,8 +762,15 @@ def _machine_care_rows(runs: list[Cycle], now: str, expanded: bool
             if span is not None:
                 row += "   " + click.style(f"+{_number(span)} days", **_SPAN)
         rows.append(row)
-    return rows, [click.style(
-        f"last machine care run {_ago(runs[-1].started, now)}", **_QUIET)]
+    # "Recorded": a wash, or a Machine Care run, during a coverage gap would
+    # have gone unseen, so the log can vouch for no more than that.
+    washes = _washes_after(found, runs[-1].started)
+    return rows, [
+        click.style(f"last machine care run {_ago(runs[-1].started, now)}",
+                    **_QUIET),
+        click.style(f"{washes} wash{'' if washes == 1 else 'es'} recorded "
+                    "since that run", **_QUIET),
+    ] + _care_interval_lines(care_intervals(found, records), expanded)
 
 
 #: The title of the box a machine gets when it sends no Machine Care reminder.
@@ -694,8 +788,8 @@ MACHINE_CARE_DUE_WASHES = 20
 _MACHINE_CARE_NAMES = {"MachineCare": "Machine Care", "DrumClean": "Drum Clean"}
 
 
-def _machine_care_panel(found: list[Cycle], now: str, expanded: bool
-                        ) -> tuple[str, str, list[str], list[str]]:
+def _machine_care_panel(found: list[Cycle], records: list[dict], now: str,
+                        expanded: bool) -> tuple[str, str, list[str], list[str]]:
     """Machine Care runs, for a machine with no reminder box to list them in.
 
     A washing machine sends no `MachineCareReminder`, so without this its
@@ -705,14 +799,8 @@ def _machine_care_panel(found: list[Cycle], now: str, expanded: bool
     if not runs:
         return (MACHINE_CARE_TITLE, _NEVER_RUN,
                 [click.style("no machine care run recorded", **_QUIET)], [])
-    shown, footer = _machine_care_rows(runs, now, expanded)
-    # "Recorded": a wash, or a Machine Care run, during a coverage gap would
-    # have gone unseen, so the log can vouch for no more than that.
-    washes = sum(1 for c in found if c.started > runs[-1].started
-                 and c.programme not in MACHINE_CARE_PROGRAMMES)
-    footer = footer + [click.style(
-        f"{washes} wash{'' if washes == 1 else 'es'} recorded since that run",
-        **_QUIET)]
+    shown, footer = _machine_care_rows(runs, found, records, now, expanded)
+    washes = _washes_after(found, runs[-1].started)
     if washes >= MACHINE_CARE_DUE_WASHES:
         name = _MACHINE_CARE_NAMES.get(runs[-1].programme, "Machine Care")
         footer = footer + [click.style(
@@ -731,12 +819,12 @@ def _machine_care_panel(found: list[Cycle], now: str, expanded: bool
 
 
 def _with_care_box(panels: list[tuple[str, str, list[str], list[str]]],
-                   found: list[Cycle], now: str, expanded: bool
-                   ) -> list[tuple[str, str, list[str], list[str]]]:
+                   found: list[Cycle], records: list[dict], now: str,
+                   expanded: bool) -> list[tuple[str, str, list[str], list[str]]]:
     """`panels`, plus a Machine care box when no reminder box lists the runs."""
     if any(panel[0] == MACHINE_CARE_REMINDER for panel in panels):
         return panels
-    return panels + [_machine_care_panel(found, now, expanded)]
+    return panels + [_machine_care_panel(found, records, now, expanded)]
 
 
 # --- washes: how many of which, over a chosen period -------------------------
@@ -985,17 +1073,19 @@ def render(records: list[dict], skipped: int = 0, *,
         if len(groups) <= 1:
             sections = [(None, _with_care_box(
                 [_cycle_panel(found, expanded)]
-                + [_with_machine_care(_alert_panel(alert, now), found, now, True)
-                   for alert in every], found, now, True))]
+                + [_with_machine_care(_alert_panel(alert, now), found,
+                                      records, now, True)
+                   for alert in every], found, records, now, True))]
         else:
             alert_groups = _group_alerts_by_label(records)
             sections = [
                 (_display_label(label), _with_care_box(
                     [_cycle_panel(subset, expanded,
                                   title=f"{_display_label(label)} cycles")]
-                    + [_with_machine_care(_alert_panel(alert, now), subset,
+                    + [_with_machine_care(_alert_panel(alert, now), subset, records,
                                           now, True)
-                       for alert in alert_groups[label]], subset, now, True))
+                       for alert in alert_groups[label]],
+                    subset, records, now, True))
                 for label, subset in groups.items()
             ]
         width = _box_width([panel for _, panels in sections for panel in panels])
@@ -1025,8 +1115,8 @@ def render(records: list[dict], skipped: int = 0, *,
             sections = [(None, _with_care_box(
                 [_cycle_panel_recent(found, "Cycles", now)]
                 + [_with_machine_care(_alert_panel_recent(alert, now),
-                                      found, now, False)
-                   for alert in every], found, now, False))]
+                                      found, records, now, False)
+                   for alert in every], found, records, now, False))]
         else:
             alert_groups = _group_alerts_by_label(records)
             sections = [
@@ -1034,8 +1124,9 @@ def render(records: list[dict], skipped: int = 0, *,
                     [_cycle_panel_recent(subset,
                                          f"{_display_label(label)} cycles", now)]
                     + [_with_machine_care(_alert_panel_recent(alert, now),
-                                          subset, now, False)
-                       for alert in alert_groups[label]], subset, now, False))
+                                          subset, records, now, False)
+                       for alert in alert_groups[label]],
+                    subset, records, now, False))
                 for label, subset in groups.items()
             ]
         width = _box_width([panel for _, panels in sections for panel in panels])
